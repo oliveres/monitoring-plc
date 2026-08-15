@@ -1,0 +1,47 @@
+[Unit]
+Description=Prometheus Agent (PLC edge)
+Documentation=https://prometheus.io/docs/prometheus/latest/prometheus_agent/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+
+# WAL lives in /run (tmpfs), NOT on the eMMC/SD card.
+#
+# Every scrape is a WAL write. On flash-backed hardware that is the dominant
+# wear source, so the buffer is deliberately volatile: it survives a service
+# restart (RuntimeDirectoryPreserve) and a network outage, but not a power cut.
+# That trade is fine here - a PLC that lost power was not scraping anyway.
+#
+# To put the WAL on disk instead, drop the two RuntimeDirectory lines and point
+# --storage.agent.path at /var/lib/prometheus-agent.
+RuntimeDirectory=prometheus-agent
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+ExecStart=/usr/local/bin/prometheus \
+  --agent \
+  --config.file=/etc/prometheus-plc/agent.yml \
+  --storage.agent.path=/run/prometheus-agent \
+  --web.listen-address=127.0.0.1:9090 \
+  --web.enable-lifecycle
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=30
+
+# Constrained hardware: cap the agent so a metrics problem cannot starve
+# Node-RED, which is what the site actually runs on.
+MemoryMax=192M
+CPUWeight=20
+Nice=10
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

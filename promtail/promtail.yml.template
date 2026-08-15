@@ -1,0 +1,63 @@
+# Promtail for a PLC.
+#
+# Ships systemd-journald to the central Loki. The point is Node-RED: it logs to
+# stdout, systemd captures that into the journal, so flow errors arrive here
+# without touching a single flow. Add a Catch node calling node.error() and
+# application-level errors show up too - but that is a change in your flows, not
+# in this repo.
+#
+# Kernel, network and power events come along for free and are usually what
+# explains a reboot after the fact.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  # /run is tmpfs. Positions are rewritten constantly and would otherwise be a
+  # steady write load on the eMMC, which is exactly what the agent WAL avoids.
+  # Cost of losing them on power cut: a bounded replay of recent journal on
+  # first start. Acceptable.
+  filename: /run/promtail/positions.yaml
+
+clients:
+  - url: '${CENTRAL_LOKI_URL}'
+    basic_auth:
+      username: '${BASIC_AUTH_USER}'
+      password: '${BASIC_AUTH_PASSWORD}'
+    backoff_config:
+      min_period: 1s
+      max_period: 10m
+      max_retries: 20
+    # Thin uplink: fewer, larger requests beat many small ones.
+    batchwait: 5s
+    batchsize: 262144
+
+scrape_configs:
+  - job_name: journal
+    journal:
+      json: false
+      max_age: 12h
+      path: /var/log/journal
+      labels:
+        job: systemd-journal
+        host: '${HOSTNAME}'
+        site: '${SITE}'
+        role: plc
+    relabel_configs:
+      - source_labels: ['__journal__systemd_unit']
+        target_label: unit
+      - source_labels: ['__journal_priority_keyword']
+        target_label: level
+
+      # Deliberately NOT promoted to labels: syslog_identifier, _PID, _COMM.
+      # On a fleet of PLCs those explode cardinality in Loki for no query value -
+      # grep the line content instead.
+
+    pipeline_stages:
+      # Drop promtail's and the agent's own chatter, otherwise a broken uplink
+      # produces a retry log line per attempt, which is then shipped over the
+      # uplink that is broken.
+      - match:
+          selector: '{unit=~"promtail.*|prometheus-agent.*"}'
+          action: drop

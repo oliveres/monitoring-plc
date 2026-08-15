@@ -1,0 +1,69 @@
+# PLC Prometheus Agent Configuration
+#
+# Scope: system health of the PLC itself - CPU, RAM, eMMC/SD wear, thermals,
+# network, uptime. Nothing about the process the site actually runs.
+#
+# Tuned for constrained, remote, flash-backed hardware:
+#   - 60s scrape interval; these machines sit on rooftops, not in racks, and
+#     every scrape is a write to the WAL and therefore to flash (unless the WAL
+#     lives in tmpfs, which is the default here - see systemd unit)
+#   - no cAdvisor, no IPMI, no PVE
+
+global:
+  scrape_interval: 60s
+  evaluation_interval: 60s
+  external_labels:
+    host: '${HOSTNAME}'
+    role: 'plc'
+    site: '${SITE}'
+
+scrape_configs:
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['localhost:9100']
+        labels:
+          host: '${HOSTNAME}'
+    relabel_configs:
+      - target_label: instance
+        replacement: '${HOSTNAME}'
+
+  # No Node-RED scrape job here, on purpose. Process liveness is the wrong
+  # signal: Node-RED practically never crashes, but flows do stall while the
+  # process stays perfectly healthy. Whether data is actually flowing is
+  # answered centrally at the MQTT broker, which sees every site at once, and
+  # errors arrive via journald -> Loki. Neither needs anything on this machine.
+
+  # Self-monitoring. Cheap, and the only way to see remote write health at all -
+  # during an outage these samples are the ones that explain the gap afterwards.
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          host: '${HOSTNAME}'
+          instance: '${HOSTNAME}-agent'
+
+remote_write:
+  - url: '${CENTRAL_PROMETHEUS_URL}'
+    basic_auth:
+      username: '${BASIC_AUTH_USER}'
+      password: '${BASIC_AUTH_PASSWORD}'
+
+    queue_config:
+      # Smaller than the datacentre defaults: these links are thin and the CPU
+      # is an i.MX8MM, not a Xeon. Ten parallel shards would just thrash.
+      capacity: 2500
+      max_shards: 3
+      min_shards: 1
+      max_samples_per_send: 1000
+      batch_send_deadline: 30s
+      min_backoff: 1s
+      max_backoff: 5m
+
+      # After a long outage, do not spend the recovered link replaying stale
+      # backlog - drop anything older than this and catch up to the present.
+      # The agent WAL only holds ~2h of unsent data anyway.
+      sample_age_limit: ${SAMPLE_AGE_LIMIT}
+
+    metadata_config:
+      send: true
+      send_interval: 5m

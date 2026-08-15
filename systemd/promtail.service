@@ -1,0 +1,34 @@
+[Unit]
+Description=Promtail (journald -> central Loki)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# systemd-journal group membership is enough to read the journal; root not needed.
+User=promtail
+Group=promtail
+SupplementaryGroups=systemd-journal
+
+# Positions file in tmpfs, same reasoning as the agent WAL - see promtail.yml.
+RuntimeDirectory=promtail
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+ExecStart=/usr/local/bin/promtail \
+  -config.file=/etc/prometheus-plc/promtail.yml
+Restart=always
+RestartSec=30
+
+# Constrained hardware: log shipping must lose against Node-RED, not win.
+MemoryMax=128M
+CPUWeight=10
+Nice=15
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
